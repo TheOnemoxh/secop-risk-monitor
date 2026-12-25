@@ -1,0 +1,54 @@
+name: secop
+version: "1.0.0"
+config-version: 2
+profile: secop
+
+flags:
+  send_anonymous_usage_stats: false
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+analysis-paths: ["analyses"]
+target-path: target
+clean-targets: [target, dbt_packages]
+
+vars:
+  # First signing date of the analysis window (overridden by SECOP_WINDOW_START).
+  window_start: "{{ env_var('SECOP_WINDOW_START', '2024-01-01') }}"
+  # Minimum group sizes before a statistical comparison is trusted.
+  min_category_size: 30
+  min_entity_contracts_per_year: 10
+  # A sanction counts against a supplier for this many years.
+  sancion_vigencia_anios: 3
+  # Combined score: 0.7 x red-flag points (capped at 100) + 30 x anomaly percentile.
+  peso_banderas: 0.7
+  peso_anomalia: 30
+  umbral_alto: 50
+  umbral_medio: 30
+
+models:
+  secop:
+    +persist_docs:
+      relation: true
+      columns: true
+    staging:
+      +schema: staging
+      +materialized: view
+    intermediate:
+      +schema: intermediate
+      +materialized: view
+      flags:
+        +materialized: table
+    marts:
+      +schema: marts
+      +materialized: table
+
+seeds:
+  secop:
+    +schema: reference
+
+data_tests:
+  secop:
+    +store_failures: false

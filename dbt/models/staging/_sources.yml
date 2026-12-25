@@ -1,0 +1,41 @@
+version: 2
+
+sources:
+  - name: secop
+    description: Raw SECOP II payloads loaded by the extractor (one JSONB document per row).
+    schema: raw
+    loaded_at_field: loaded_at
+    freshness:
+      warn_after: { count: 2, period: day }
+      error_after: { count: 3, period: day }
+    tables:
+      - name: secop_contratos
+        description: "SECOP II - Contratos Electrónicos (datos.gov.co jbjy-vk9h). Key: id_contrato."
+        columns:
+          - name: record_key
+            data_tests: [unique, not_null]
+      - name: secop_procesos
+        description: "SECOP II - Procesos de Contratación (p6dx-8zbt), competitive modalities only. Key: id_del_proceso."
+        columns:
+          - name: record_key
+            data_tests: [unique, not_null]
+      - name: secop_sanciones
+        description: "SECOP II - Multas y Sanciones (it5q-hg94), re-read in full. Key: content hash."
+        freshness:
+          warn_after: { count: 8, period: day }
+          error_after: { count: 15, period: day }
+      - name: secop_sancionados
+        description: "Contracts named by a sanction, looked up in jbjy-vk9h to learn the supplier's document. Key: id_contrato."
+
+  - name: ml
+    description: Outputs of the Python scoring step.
+    schema: ml
+    tables:
+      - name: contract_scores
+        description: Isolation Forest anomaly score per contract.
+
+  - name: meta
+    description: Extraction bookkeeping.
+    schema: meta
+    tables:
+      - name: extract_runs

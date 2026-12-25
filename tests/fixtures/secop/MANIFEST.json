@@ -1,0 +1,14 @@
+{
+  "departments": [
+    "Guaviare",
+    "Guainía",
+    "Vaupés"
+  ],
+  "signed_from": "2024-01-01",
+  "counts": {
+    "contratos": 5134,
+    "procesos": 5067,
+    "sanciones": 595,
+    "sancionados": 417
+  }
+}

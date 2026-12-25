@@ -1,0 +1,18 @@
+modalidad,modalidad_grupo,es_competitiva,exige_pluralidad
+Contratación directa,Contratación directa,false,false
+Contratación Directa (con ofertas),Contratación directa,true,false
+Contratación régimen especial,Régimen especial,false,false
+Contratación régimen especial (con ofertas),Régimen especial,true,false
+Mínima cuantía,Mínima cuantía,true,false
+Selección Abreviada de Menor Cuantía,Selección abreviada,true,true
+Seleccion Abreviada Menor Cuantia Sin Manifestacion Interes,Selección abreviada,true,true
+Selección abreviada subasta inversa,Selección abreviada,true,true
+Licitación pública,Licitación pública,true,true
+Licitación pública Obra Publica,Licitación pública,true,true
+Licitación Pública Acuerdo Marco de Precios,Licitación pública,true,true
+Concurso de méritos abierto,Concurso de méritos,true,true
+Concurso de méritos con precalificación,Concurso de méritos,true,true
+Enajenación de bienes con sobre cerrado,Enajenación,true,false
+Enajenación de bienes con subasta,Enajenación,true,false
+Solicitud de información a los Proveedores,Otra,false,false
+Subasta de prueba,Otra,false,false

@@ -1,0 +1,23 @@
+[sqlfluff]
+dialect = postgres
+templater = dbt
+max_line_length = 110
+# Layout is a matter of taste; keep the rules that catch real mistakes.
+exclude_rules = LT05, ST06, AM04, RF04, ST05, LT14, ST07, AM03, AM06, RF02
+large_file_skip_byte_limit = 50000
+
+[sqlfluff:templater:dbt]
+project_dir = dbt
+profiles_dir = dbt
+
+[sqlfluff:indentation]
+tab_space_size = 4
+
+[sqlfluff:rules:capitalisation.keywords]
+capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.functions]
+extended_capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.literals]
+capitalisation_policy = lower

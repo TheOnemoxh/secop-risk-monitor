@@ -1,0 +1,227 @@
+name: Nightly refresh
+
+# Runs the same pipeline the Airflow DAG runs, on an ephemeral PostgreSQL:
+# restore the landing snapshot, extract what changed, transform, score, export,
+# smoke check, and publish the dashboard. If any step fails nothing is
+# published, the dashboard keeps the previous day's data, and an issue is
+# opened so the failure does not go unnoticed.
+#
+# Two jobs so the one that talks to the internet and runs third-party code
+# (refresh) holds a read-only token; only the small publish job can write.
+
+on:
+  schedule:
+    - cron: "17 9 * * *" # 04:17 in Bogotá (off the hour: scheduled runs at :00 are the most delayed)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Extraction mode
+        type: choice
+        options: [incremental, full]
+        default: incremental
+      max_change:
+        description: Largest accepted change in contracts before publishing is refused (0.10 = ±10%)
+        default: "0.10"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+env:
+  SECOP_DATABASE_URL: postgresql://secop:secop@localhost:5432/secop
+  SECOP_EXPORT_DIR: dashboard/public/data
+  # The model lives next to the landing snapshot so it survives between runs
+  # and is retrained weekly instead of every night.
+  SECOP_MODEL_PATH: data/model
+  SECOP_LOG_FORMAT: json
+  UV_SYSTEM_CERTS: "1"
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions:
+      contents: read
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # The read-only token stays configured: the smoke check fetches the live
+      # demo-data branch of this repository to compare against.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: true
+
+      - name: Start PostgreSQL
+        run: |
+          docker run -d --name pg --shm-size=1g -p 5432:5432 \
+            -e POSTGRES_USER=secop -e POSTGRES_PASSWORD=secop -e POSTGRES_DB=secop \
+            postgres:16-alpine \
+            -c shared_buffers=1GB -c work_mem=64MB -c maintenance_work_mem=512MB \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_wal_size=8GB
+          for i in $(seq 1 30); do docker exec pg pg_isready -U secop && break; sleep 2; done
+
+      - run: uv sync --no-dev --frozen
+
+      - name: Restore landing snapshot
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: data/landing
+          key: landing-${{ github.run_id }}
+          restore-keys: landing-
+
+      - name: Restore the trained model
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: data/model
+          key: model-${{ github.run_id }}
+          restore-keys: model-
+
+      - name: Load snapshot into the warehouse
+        run: uv run secop restore
+
+      - name: Extract from datos.gov.co
+        env:
+          MODE: ${{ inputs.mode || 'incremental' }}
+        run: |
+          uv run secop extract all --mode "$MODE"
+          # Sundays: re-read every competitive process, so a process whose
+          # contract was signed long ago but changed since is not missed.
+          if [ "$MODE" = incremental ] && [ "$(date -u +%u)" = 7 ]; then
+            uv run secop extract procesos --mode full
+          fi
+
+      - name: Compact the landing zone
+        run: uv run secop snapshot && du -sh data/landing
+
+      - name: Save landing snapshot
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: data/landing
+          key: landing-${{ github.run_id }}
+
+      - name: Transform and score
+        run: uv run secop transform
+
+      - name: Save the trained model
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: data/model
+          key: model-${{ github.run_id }}
+
+      - name: Evaluate the anomaly model on a national sample
+        run: |
+          set -o pipefail
+          uv run secop evaluate --sample 200000 --out "$SECOP_EXPORT_DIR/evaluation.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Export dashboard data
+        run: |
+          uv run secop export
+          ls -la "$SECOP_EXPORT_DIR"
+
+      - name: Smoke check against the published data
+        env:
+          MAX_CHANGE: ${{ inputs.max_change || '0.10' }}
+          MODE: ${{ inputs.mode || 'incremental' }}
+        run: |
+          git fetch -q --depth 1 origin demo-data && git show FETCH_HEAD:data/summary.json > /tmp/live-summary.json || true
+          # A full reload is expected to move the totals; only the file checks apply.
+          if [ "$MODE" = full ]; then MAX_CHANGE=1000; fi
+          uv run secop check-export --previous /tmp/live-summary.json --max-change "$MAX_CHANGE" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: dbt docs (static page, kept as an artifact)
+        working-directory: dbt
+        run: uv run dbt docs generate --static --profiles-dir . --project-dir .
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Build dashboard
+        working-directory: dashboard
+        run: npm ci && npm run build && du -sh dist
+
+      - name: Upload the built site
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dashboard-dist
+          path: dashboard/dist
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload dbt docs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dbt-docs
+          path: dbt/target/static_index.html
+          retention-days: 14
+
+      - name: Run summary
+        if: always()
+        run: |
+          docker exec pg psql -U secop -d secop -c "select dataset, mode, status, error_kind, rows_extracted, rows_inserted, rows_updated, rows_deleted, finished_at - started_at as took from meta.extract_runs order by started_at" | tee -a "$GITHUB_STEP_SUMMARY" || true
+          docker exec pg psql -U secop -d secop -c "select bandera, count(*) from marts.fct_banderas_rojas group by 1 order by 2 desc" | tee -a "$GITHUB_STEP_SUMMARY" || true
+          docker exec pg psql -U secop -d secop -c "select nivel_riesgo, count(*) from marts.mart_riesgo_contrato group by 1" | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+  # Only main publishes. The branch holds the built site and nothing else (one
+  # commit, force-pushed); Vercel serves it as static files.
+  publish:
+    needs: refresh
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download the built site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name dashboard-dist --dir dist
+
+      - name: Publish to the demo-data branch
+        working-directory: dist
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q -b demo-data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Dashboard data $(date -u +%F)"
+          git push -q -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" demo-data
+
+  # A failed night opens (or comments on) one issue, so it is seen the next
+  # morning instead of being discovered when the dashboard looks stale.
+  notify:
+    needs: [refresh, publish]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly refresh failed"
+          body="The nightly refresh of $(date -u +%F) failed: $RUN_URL. The dashboard keeps the previous data."
+          number=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          if [ -n "$number" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" -f body="$body" > /dev/null
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body" > /dev/null
+          fi
+          echo "::error::$body"

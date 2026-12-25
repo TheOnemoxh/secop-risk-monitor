@@ -1,0 +1,179 @@
+# Local stack: the warehouse, Airflow 3 (API server, scheduler, DAG processor,
+# triggerer) and the dashboard in dev mode.
+#
+#   docker compose up -d            # Airflow UI on http://localhost:8080
+#   docker compose run --rm cli secop load-fixtures   # offline sample data
+#
+# For local use only: Airflow runs with the simple auth manager and every user is
+# an admin. Do not expose these ports.
+#
+# Copy .env.example to .env first: the Airflow secrets have no default, so the
+# stack refuses to start with a well-known key.
+
+x-airflow: &airflow
+  build:
+    context: .
+    dockerfile: airflow/Dockerfile
+  image: secop-airflow:local
+  # Set AIRFLOW_UID to your user id (echo AIRFLOW_UID=$(id -u) > .env) so the
+  # exported dashboard data on the bind mount stays writable on Linux.
+  user: "${AIRFLOW_UID:-50000}:0"
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-db:5432/airflow
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:?copy .env.example to .env and set AIRFLOW_JWT_SECRET}
+    AIRFLOW__API__SECRET_KEY: ${AIRFLOW_SECRET_KEY:?copy .env.example to .env and set AIRFLOW_SECRET_KEY}
+    AIRFLOW__COSMOS__ENABLE_TELEMETRY: "false"
+    DO_NOT_TRACK: "1"
+    SECOP_DATABASE_URL: postgresql://secop:secop@warehouse:5432/secop
+    SECOP_WINDOW_START: ${SECOP_WINDOW_START:-2024-01-01}
+    SECOP_SOCRATA_APP_TOKEN: ${SECOP_SOCRATA_APP_TOKEN:-}
+  volumes:
+    - secop-data:/opt/secop/data
+    - ./dashboard/public/data:/opt/secop/export
+  depends_on: &airflow-deps
+    airflow-db:
+      condition: service_healthy
+    warehouse:
+      condition: service_healthy
+
+services:
+  warehouse:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    environment:
+      POSTGRES_USER: secop
+      POSTGRES_PASSWORD: secop
+      POSTGRES_DB: secop
+    ports: ["127.0.0.1:${WAREHOUSE_PORT:-5432}:5432"]
+    volumes: [warehouse:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "secop"]
+      interval: 5s
+      retries: 20
+
+  airflow-db:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes: [airflow-db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 20
+
+  # Migrates the metadata DB and creates the one-slot pool that serialises
+  # every write to the raw tables (secop_common.WAREHOUSE_POOL).
+  airflow-init:
+    <<: *airflow
+    command:
+      - bash
+      - -c
+      - airflow db migrate && airflow pools set secop_raw_loads 1 "Raw table loads, one at a time"
+    restart: "no"
+
+  airflow-apiserver:
+    <<: *airflow
+    command: ["airflow", "api-server"]
+    ports: ["127.0.0.1:8080:8080"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/api/v2/version"]
+      interval: 10s
+      retries: 30
+      start_period: 30s
+    depends_on:
+      <<: *airflow-deps
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow
+    command: ["airflow", "scheduler"]
+    healthcheck:
+      test: ["CMD-SHELL", "airflow jobs check --job-type SchedulerJob --local"]
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-deps
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-dag-processor:
+    <<: *airflow
+    command: ["airflow", "dag-processor"]
+    healthcheck:
+      test: ["CMD-SHELL", "airflow jobs check --job-type DagProcessorJob --local"]
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-deps
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-triggerer:
+    <<: *airflow
+    command: ["airflow", "triggerer"]
+    healthcheck:
+      test: ["CMD-SHELL", "airflow jobs check --job-type TriggererJob --local"]
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-deps
+      airflow-init:
+        condition: service_completed_successfully
+
+  # One-off CLI container with the same image: `docker compose run --rm cli secop --help`
+  cli:
+    <<: *airflow
+    entrypoint: []
+    working_dir: /opt/secop
+    command: ["secop", "--help"]
+    profiles: [tools]
+    volumes:
+      - secop-data:/opt/secop/data
+      - ./dashboard/public/data:/opt/secop/export
+      - ./tests/fixtures:/opt/secop/tests/fixtures:ro
+
+  dashboard:
+    image: node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+    working_dir: /app
+    user: "node"
+    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0"
+    ports: ["127.0.0.1:5173:5173"]
+    volumes:
+      - ./dashboard:/app
+      - dashboard-modules:/app/node_modules
+
+  # The built site as Vercel serves it: `docker compose --profile preview up preview`
+  # then http://localhost:4173 (reads the files in dashboard/public/data).
+  preview:
+    image: node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+    working_dir: /app
+    user: "node"
+    command: sh -c "npm ci && npm run build && npm run preview -- --host 0.0.0.0 --port 4173"
+    ports: ["127.0.0.1:4173:4173"]
+    profiles: [preview]
+    volumes:
+      - ./dashboard:/app
+      - dashboard-modules:/app/node_modules
+
+volumes:
+  warehouse:
+  airflow-db:
+  secop-data:
+  dashboard-modules:

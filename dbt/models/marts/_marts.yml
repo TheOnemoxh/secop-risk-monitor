@@ -1,0 +1,117 @@
+version: 2
+
+models:
+  - name: dim_entidades
+    description: Buying entities.
+    columns:
+      - name: nit_entidad
+        data_tests: [unique, not_null]
+
+  - name: dim_proveedores
+    description: Suppliers; people are masked in nombre_publico / documento_publico.
+    columns:
+      - name: proveedor_id
+        data_tests: [unique, not_null]
+      - name: nombre_publico
+        data_tests:
+          - not_null
+          - expression_is_true:
+              arguments:
+                expression: "nombre_publico = 'Persona natural'"
+              config:
+                where: "es_persona_natural"
+
+  - name: dim_fecha
+    description: Calendar from the window start to one year ahead.
+    columns:
+      - name: fecha
+        data_tests: [unique, not_null]
+
+  - name: fct_contratos
+    description: One row per analysable contract (table rebuilt every run).
+    columns:
+      - name: id_contrato
+        data_tests: [unique, not_null]
+      - name: nit_entidad
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_entidades')
+                field: nit_entidad
+      - name: proveedor_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_proveedores')
+                field: proveedor_id
+      - name: valor
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: { min_value: 0, max_value: 1e14 }
+    data_tests:
+      - expression_is_true:
+          arguments:
+            expression: "fecha_firma >= '{{ var('window_start') }}'::date"
+
+  - name: fct_banderas_rojas
+    description: One row per contract and red flag, with severity and an explanation.
+    columns:
+      - name: id_contrato
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_contratos')
+                field: id_contrato
+      - name: bandera
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('banderas')
+                field: codigo
+    data_tests:
+      - expression_is_true:
+          arguments:
+            expression: "detalle is not null and length(detalle) > 0"
+
+  - name: ml_features_contrato
+    description: Numeric features for the anomaly model.
+    columns:
+      - name: id_contrato
+        data_tests: [unique, not_null]
+
+  - name: mart_riesgo_contrato
+    description: Risk score (0-100) per contract, 70% red flags and 30% anomaly percentile.
+    columns:
+      - name: id_contrato
+        data_tests: [unique, not_null]
+      - name: puntaje
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: { min_value: 0, max_value: 100 }
+      - name: nivel_riesgo
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['alto', 'medio', 'bajo']
+
+  - name: mart_resumen_entidad
+    description: Entity scorecard over the analysis window.
+    columns:
+      - name: nit_entidad
+        data_tests: [unique, not_null]
+      - name: hhi
+        data_tests:
+          - accepted_range:
+              arguments: { min_value: 0, max_value: 10000 }
+
+  - name: mart_resumen_proveedor
+    description: Supplier scorecard (public columns only).
+    columns:
+      - name: proveedor_id
+        data_tests: [unique, not_null]

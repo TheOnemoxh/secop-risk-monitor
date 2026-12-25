@@ -1,0 +1,46 @@
+{
+  "contracts": 5087,
+  "planted_per_profile": 50,
+  "seeds": [
+    42,
+    7,
+    2024
+  ],
+  "profiles": [
+    {
+      "profile": "sobrecosto",
+      "description": "Value 30x its category median",
+      "recall_top_1pct": 0.12,
+      "recall_top_5pct": 0.353,
+      "median_percentile": 94.1
+    },
+    {
+      "profile": "prorroga",
+      "description": "Extended by 200 % of the original term",
+      "recall_top_1pct": 0.073,
+      "recall_top_5pct": 0.173,
+      "median_percentile": 89.8
+    },
+    {
+      "profile": "proveedor_dominante",
+      "description": "Supplier with 90 % of the entity's spend, 40 contracts a year",
+      "recall_top_1pct": 0.747,
+      "recall_top_5pct": 1.0,
+      "median_percentile": 99.3
+    },
+    {
+      "profile": "proveedor_nuevo",
+      "description": "First-day supplier winning a contract 10x the median",
+      "recall_top_1pct": 0.087,
+      "recall_top_5pct": 0.173,
+      "median_percentile": 89.3
+    },
+    {
+      "profile": "licitacion_express",
+      "description": "Competitive tender, half a day to bid, one bidder",
+      "recall_top_1pct": 0.02,
+      "recall_top_5pct": 0.087,
+      "median_percentile": 80.1
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+version: 2
+
+models:
+  - name: stg_secop__contratos
+    description: >
+      SECOP II electronic contracts, one row per contract, typed from the raw JSON
+      payload. Placeholders such as "No Definido" become NULL, NITs lose their
+      check digit, UNSPSC codes are reduced to their 8 digits.
+    columns:
+      - name: id_contrato
+        description: Platform contract id (CO1.PCCNTR.*).
+        data_tests: [unique, not_null]
+      - name: nit_entidad
+        description: Buying entity NIT without check digit.
+      - name: codigo_unspsc
+        description: 8-digit UNSPSC code of the main category.
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "codigo_unspsc ~ '^[0-9]{8}$'"
+              config:
+                where: "codigo_unspsc is not null"
+      - name: es_persona_natural
+        description: >-
+          True when the supplier is a natural person (masked everywhere). See the
+          supplier_is_person macro: cédulas are always people, NITs by their shape,
+          other documents unless the name carries a legal-entity form.
+        data_tests: [not_null]
+      - name: dias_adicionados
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: { min_value: 0 }
+
+  - name: stg_secop__procesos
+    description: SECOP II procurement processes (competitive modalities in production).
+    columns:
+      - name: id_proceso
+        data_tests: [unique, not_null]
+      - name: oferentes
+        description: Unique suppliers that submitted a response (proveedores_unicos_con).
+        data_tests:
+          - accepted_range:
+              arguments: { min_value: 0 }
+
+  - name: stg_secop__sanciones
+    description: Fines and penalty clauses; only published fines and penalty clauses count as confirmed.
+    columns:
+      - name: id_sancion
+        data_tests: [unique, not_null]
+      - name: es_confirmada
+        data_tests: [not_null]
+
+  - name: stg_secop__sancionados
+    description: Supplier identity of each contract named by a sanction.
+    columns:
+      - name: id_contrato
+        data_tests: [unique, not_null]

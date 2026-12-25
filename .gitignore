@@ -1,0 +1,28 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.coverage
+coverage.xml
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.log
+
+# Pipeline data (landing zone, models, exports)
+data/
+!data/.gitkeep
+models/*.joblib
+
+# dbt
+dbt/target/
+dbt/dbt_packages/
+dbt/logs/
+dbt/.user.yml
+
+# Dashboard
+node_modules/
+dashboard/dist/
+dashboard/public/data/
+*.tsbuildinfo

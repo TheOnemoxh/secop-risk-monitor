@@ -1,0 +1,159 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  AIRFLOW_VERSION: "3.4.1"
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  python:
+    name: Python, dbt and SQL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: secop
+          POSTGRES_PASSWORD: secop
+          POSTGRES_DB: secop_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U secop" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql://secop:secop@localhost:5432/secop_test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Ruff
+        run: |
+          uv run ruff check src tests airflow
+          uv run ruff format --check src tests airflow
+      - name: mypy
+        run: uv run mypy src
+      - name: SQLFluff
+        # the dbt templater compiles the project, which opens a connection
+        env:
+          SECOP_PG_DB: secop_test
+        run: uv run sqlfluff lint dbt/models dbt/tests
+      - name: Tests (unit, warehouse, dbt build over real fixtures, end to end)
+        run: uv run pytest --cov --cov-report=term --cov-fail-under=90
+
+  airflow:
+    name: Airflow DAGs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install Airflow, Cosmos and the package (Airflow constraints)
+        run: |
+          constraints="https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"
+          pip install "apache-airflow==${AIRFLOW_VERSION}" "astronomer-cosmos~=1.16.0" -e . pytest --constraint "$constraints"
+      - name: dbt in its own virtualenv, manifest for Cosmos
+        run: |
+          python -m venv /tmp/dbt-venv
+          /tmp/dbt-venv/bin/pip install "dbt-core~=1.12.0" "dbt-postgres~=1.11.0"
+          cd dbt && /tmp/dbt-venv/bin/dbt parse --profiles-dir .
+      - name: DAG integrity tests
+        env:
+          SECOP_DBT_PROJECT_DIR: ${{ github.workspace }}/dbt
+          SECOP_DBT_EXECUTABLE: /tmp/dbt-venv/bin/dbt
+          AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+          AIRFLOW__COSMOS__ENABLE_TELEMETRY: "false"
+        run: |
+          export AIRFLOW_HOME="$(mktemp -d)"
+          pytest -m airflow tests/airflow -v
+
+  dashboard:
+    name: Dashboard
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  docker:
+    name: Airflow image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free disk space (the Airflow image and Trivy's databases need room)
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: airflow/Dockerfile
+          tags: secop-airflow:ci
+          load: true
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: The image parses the DAGs
+        run: |
+          # Airflow puts the DAGs folder on sys.path itself; a bare python does not.
+          docker run --rm -e AIRFLOW__CORE__LOAD_EXAMPLES=false -e PYTHONPATH=/opt/airflow/dags secop-airflow:ci python -c "
+          from airflow.dag_processing.dagbag import DagBag
+          bag = DagBag()
+          assert not bag.import_errors, bag.import_errors
+          assert {'secop_daily', 'secop_sanctions_weekly', 'secop_monthly_backfill'} <= set(bag.dag_ids), bag.dag_ids
+          print(sorted(bag.dag_ids), len(bag.dags['secop_daily'].tasks), 'tasks in secop_daily')
+          "
+      - name: Trivy (image, report only; base image findings are upstream)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: secop-airflow:ci
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+          format: table
+
+  security:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - name: pip-audit (locked Python dependencies)
+        run: |
+          uv export --frozen --no-hashes --no-emit-project --format requirements-txt > /tmp/requirements.txt
+          uvx pip-audit --strict --disable-pip --no-deps -r /tmp/requirements.txt
+      - name: npm audit (dashboard runtime dependencies)
+        working-directory: dashboard
+        run: npm audit --omit=dev --audit-level=high
+      - name: Trivy (repository config and lockfiles)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig,secret
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"

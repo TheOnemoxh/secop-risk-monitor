@@ -1,0 +1,59 @@
+version: 2
+
+models:
+  - name: int_contratos_validados
+    description: Contracts in the analysis window, with modality group and a discard reason when unusable.
+    columns:
+      - name: id_contrato
+        data_tests: [unique, not_null]
+      - name: modalidad_grupo
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['Contratación directa', 'Régimen especial', 'Mínima cuantía', 'Selección abreviada',
+                         'Licitación pública', 'Concurso de méritos', 'Enajenación', 'Otra']
+
+  - name: int_contratos_descartados
+    description: Contracts left out of the analysis and why (shown on the data-quality page).
+
+  - name: int_procesos_por_contrato
+    description: The single process chosen for each contract.
+    columns:
+      - name: id_contrato
+        data_tests: [unique, not_null]
+
+  - name: int_contratos_enriquecidos
+    description: Analysable contracts with process facts and derived measures.
+    data_tests:
+      - expression_is_true:
+          arguments:
+            expression: "valor > 0"
+    columns:
+      - name: id_contrato
+        data_tests: [unique, not_null]
+      - name: proveedor_id
+        data_tests: [not_null]
+      - name: duracion_dias
+        data_tests:
+          - accepted_range:
+              arguments: { min_value: 0 }
+      - name: oferentes
+        data_tests:
+          - accepted_range:
+              arguments: { min_value: 0 }
+
+  - name: int_estadisticas_categoria
+    description: Median, MAD and 99th percentile of contract value per UNSPSC family and modality group.
+    data_tests:
+      - expression_is_true:
+          arguments:
+            expression: "mad_log >= 0 and p99_valor >= mediana_valor"
+
+  - name: int_participacion_proveedor
+    description: Supplier share of each entity's yearly contracted value.
+    columns:
+      - name: participacion
+        data_tests:
+          - accepted_range:
+              arguments: { min_value: 0, max_value: 1.000001 }

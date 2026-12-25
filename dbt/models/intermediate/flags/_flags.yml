@@ -1,0 +1,142 @@
+version: 2
+
+# Unit tests: each red flag fires on the rows it should and only on those.
+unit_tests:
+  - name: un_oferente_only_for_tenders_that_require_competition
+    model: flag_un_oferente
+    given:
+      - input: ref('int_contratos_enriquecidos')
+        rows:
+          - { id_contrato: A, exige_pluralidad: true, oferentes: 1, modalidad_grupo: Licitación pública }
+          - { id_contrato: B, exige_pluralidad: true, oferentes: 3, modalidad_grupo: Licitación pública }
+          - { id_contrato: C, exige_pluralidad: false, oferentes: 1, modalidad_grupo: Mínima cuantía }
+          - { id_contrato: D, exige_pluralidad: true, oferentes: null, modalidad_grupo: Selección abreviada }
+    expect:
+      rows:
+        - { id_contrato: A, bandera: un_oferente, detalle: Una sola oferta en licitación pública }
+
+  - name: fraccionamiento_flags_every_contract_in_a_30_day_cluster
+    model: flag_fraccionamiento
+    given:
+      - input: ref('int_contratos_enriquecidos')
+        rows:
+          - { id_contrato: A1, nit_entidad: '1', proveedor_id: 'PN:9', familia_unspsc: '8011', modalidad_grupo: Contratación directa, fecha_firma: '2025-03-01', valor: 10 }
+          - { id_contrato: A2, nit_entidad: '1', proveedor_id: 'PN:9', familia_unspsc: '8011', modalidad_grupo: Contratación directa, fecha_firma: '2025-03-10', valor: 10 }
+          - { id_contrato: A3, nit_entidad: '1', proveedor_id: 'PN:9', familia_unspsc: '8011', modalidad_grupo: Mínima cuantía, fecha_firma: '2025-03-25', valor: 10 }
+          - { id_contrato: A4, nit_entidad: '1', proveedor_id: 'PN:9', familia_unspsc: '8011', modalidad_grupo: Contratación directa, fecha_firma: '2025-05-20', valor: 10 }
+          - { id_contrato: B1, nit_entidad: '1', proveedor_id: 'PN:7', familia_unspsc: '8011', modalidad_grupo: Contratación directa, fecha_firma: '2025-03-02', valor: 10 }
+          - { id_contrato: C1, nit_entidad: '1', proveedor_id: 'PN:9', familia_unspsc: '8011', modalidad_grupo: Licitación pública, fecha_firma: '2025-03-03', valor: 10 }
+    expect:
+      rows:
+        - { id_contrato: A1, bandera: fraccionamiento }
+        - { id_contrato: A2, bandera: fraccionamiento }
+        - { id_contrato: A3, bandera: fraccionamiento }
+
+  - name: prorroga_over_half_of_the_original_duration
+    model: flag_prorroga_desproporcionada
+    given:
+      - input: ref('int_contratos_enriquecidos')
+        rows:
+          - { id_contrato: A, duracion_dias: 100, dias_adicionados: 60 }
+          - { id_contrato: B, duracion_dias: 100, dias_adicionados: 50 }
+          - { id_contrato: C, duracion_dias: 0, dias_adicionados: 30 }
+    expect:
+      rows:
+        - { id_contrato: A, bandera: prorroga_desproporcionada, detalle: 60 días adicionados sobre 100 de duración original }
+
+  - name: plazo_corto_under_five_days
+    model: flag_plazo_corto
+    given:
+      - input: ref('int_contratos_enriquecidos')
+        rows:
+          - { id_contrato: A, exige_pluralidad: true, dias_para_ofertar: 2.5 }
+          - { id_contrato: B, exige_pluralidad: true, dias_para_ofertar: 6 }
+          - { id_contrato: C, exige_pluralidad: false, dias_para_ofertar: 1 }
+          - { id_contrato: D, exige_pluralidad: true, dias_para_ofertar: -3 }
+    expect:
+      rows:
+        - { id_contrato: A, bandera: plazo_corto, detalle: '2,5 días para presentar ofertas' }
+
+  - name: valor_atipico_needs_p99_and_robust_z
+    model: flag_valor_atipico
+    given:
+      - input: ref('int_contratos_enriquecidos')
+        rows:
+          - { id_contrato: HUGE, familia_unspsc: '8011', modalidad_grupo: Contratación directa, valor: 100000000 }
+          - { id_contrato: UNDER_P99, familia_unspsc: '8011', modalidad_grupo: Contratación directa, valor: 4000000 }
+          - { id_contrato: LOW_Z, familia_unspsc: '8011', modalidad_grupo: Contratación directa, valor: 6000000 }
+          - { id_contrato: SMALL_GROUP, familia_unspsc: '7210', modalidad_grupo: Contratación directa, valor: 100000000 }
+      - input: ref('int_estadisticas_categoria')
+        rows:
+          - { familia_unspsc: '8011', modalidad_grupo: Contratación directa, n: 500, mediana_log: 13.8155, mediana_valor: 1000000, p99_valor: 5000000, mad_log: 0.5 }
+          - { familia_unspsc: '7210', modalidad_grupo: Contratación directa, n: 5, mediana_log: 13.8155, mediana_valor: 1000000, p99_valor: 5000000, mad_log: 0.5 }
+    expect:
+      rows:
+        - { id_contrato: HUGE, bandera: valor_atipico }
+
+  - name: concentracion_only_in_entities_with_enough_contracts
+    model: flag_concentracion
+    given:
+      - input: ref('int_contratos_enriquecidos')
+        rows:
+          - { id_contrato: BIG, nit_entidad: '1', anio: 2025, proveedor_id: 'PJ:1' }
+          - { id_contrato: SMALL_ENTITY, nit_entidad: '2', anio: 2025, proveedor_id: 'PJ:1' }
+          - { id_contrato: LOW_SHARE, nit_entidad: '1', anio: 2025, proveedor_id: 'PJ:2' }
+      - input: ref('int_participacion_proveedor')
+        rows:
+          - { nit_entidad: '1', anio: 2025, proveedor_id: 'PJ:1', contratos_entidad: 40, participacion: 0.45 }
+          - { nit_entidad: '2', anio: 2025, proveedor_id: 'PJ:1', contratos_entidad: 3, participacion: 0.90 }
+          - { nit_entidad: '1', anio: 2025, proveedor_id: 'PJ:2', contratos_entidad: 40, participacion: 0.10 }
+    expect:
+      rows:
+        - { id_contrato: BIG, bandera: concentracion, detalle: El proveedor recibe el 45 % del valor contratado por la entidad en 2025 }
+
+  - name: proveedor_sancionado_only_confirmed_and_before_signing
+    model: flag_proveedor_sancionado
+    given:
+      - input: ref('int_contratos_enriquecidos')
+        rows:
+          - { id_contrato: AFTER, documento_proveedor: '900111222', es_persona_natural: false, fecha_firma: '2025-06-01' }
+          - { id_contrato: BEFORE, documento_proveedor: '900111222', es_persona_natural: false, fecha_firma: '2024-01-01' }
+          - { id_contrato: UNCONFIRMED, documento_proveedor: '900333444', es_persona_natural: false, fecha_firma: '2025-06-01' }
+          - { id_contrato: SAME_DIGITS_PERSON, documento_proveedor: '900111222', es_persona_natural: true, fecha_firma: '2025-06-01' }
+          - { id_contrato: EXPIRED, documento_proveedor: '900111222', es_persona_natural: false, fecha_firma: '2028-02-01' }
+      - input: ref('stg_secop__sanciones')
+        rows:
+          - { id_contrato: OLD1, es_confirmada: true, tipo_sancion: Multa, fecha_evento: '2025-01-15', nombre_entidad: ENTIDAD X }
+          - { id_contrato: OLD2, es_confirmada: false, tipo_sancion: Multa, fecha_evento: '2025-01-15', nombre_entidad: ENTIDAD Y }
+      - input: ref('stg_secop__sancionados')
+        rows:
+          - { id_contrato: OLD1, documento_proveedor: '900111222', es_persona_natural: false }
+          - { id_contrato: OLD2, documento_proveedor: '900333444', es_persona_natural: false }
+    expect:
+      rows:
+        - { id_contrato: AFTER, bandera: proveedor_sancionado, detalle: Multa del 2025-01-15 impuesta por ENTIDAD X }
+
+  - name: ley_garantias_only_direct_awards_inside_the_period
+    model: flag_ley_garantias
+    given:
+      - input: ref('int_contratos_enriquecidos')
+        rows:
+          - { id_contrato: IN, modalidad_grupo: Contratación directa, fecha_firma: '2026-03-01' }
+          - { id_contrato: OUT, modalidad_grupo: Contratación directa, fecha_firma: '2026-07-01' }
+          - { id_contrato: TENDER, modalidad_grupo: Licitación pública, fecha_firma: '2026-03-01' }
+      - input: ref('periodos_ley_garantias')
+        rows:
+          - { eleccion: Presidencial 2026, inicio: '2026-01-31', fin: '2026-06-21' }
+    expect:
+      rows:
+        - { id_contrato: IN, bandera: ley_garantias }
+
+  - name: fechas_incoherentes_backwards_or_early
+    model: flag_fechas_incoherentes
+    given:
+      - input: ref('int_contratos_enriquecidos')
+        rows:
+          - { id_contrato: BACKWARDS, fecha_inicio: '2025-05-01', fecha_fin: '2025-04-01', firmado_en: '2025-04-01 10:00', publicado_en: null }
+          - { id_contrato: EARLY, fecha_inicio: '2025-05-01', fecha_fin: '2025-06-01', firmado_en: '2025-04-01 10:00', publicado_en: '2025-04-10 10:00' }
+          - { id_contrato: OK, fecha_inicio: '2025-05-01', fecha_fin: '2025-06-01', firmado_en: '2025-04-20 10:00', publicado_en: '2025-04-10 10:00' }
+    expect:
+      rows:
+        - { id_contrato: BACKWARDS, bandera: fechas_incoherentes, detalle: Termina antes de empezar }
+        - { id_contrato: EARLY, bandera: fechas_incoherentes, detalle: Firmado antes de publicar el proceso }
